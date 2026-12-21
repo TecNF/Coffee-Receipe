@@ -1,0 +1,17 @@
+{
+  "name": "Pour-Over Brew Companion",
+  "short_name": "Pour-Over",
+  "description": "Your daily pour-over ritual: recipes, guided brew timer, bean inventory and tasting log.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1c1410",
+  "theme_color": "#1c1410",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
