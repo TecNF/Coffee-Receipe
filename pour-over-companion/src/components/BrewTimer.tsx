@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { db, estimatedBrewSec, type Brew, type Recipe } from "@/lib/db";
+import { useRouter } from "next/navigation";
+import { estimatedBrewSec } from "@/lib/brewing";
+import type { Brew, Recipe } from "@/lib/types";
+import { useI18n, type DictKey } from "@/lib/i18n";
 
 function fmt(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -9,9 +12,26 @@ function fmt(sec: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-const TASTE_TAGS = ["sweet", "sour/acidic", "bitter", "balanced", "fruity", "chocolatey", "nutty", "floral", "weak", "strong"];
+/** Taste tags are stored as stable keys; display goes through i18n. */
+export const TASTE_TAG_KEYS = [
+  "sweet",
+  "sour",
+  "bitter",
+  "balanced",
+  "fruity",
+  "chocolatey",
+  "nutty",
+  "floral",
+  "weak",
+  "strong",
+] as const;
 
-type Phase = { kind: "pour" } & Recipe["pours"][number];
+export function tagLabel(t: (k: DictKey) => string, tag: string): string {
+  return (TASTE_TAG_KEYS as readonly string[]).includes(tag)
+    ? t(`tag.${tag}` as DictKey)
+    : tag;
+}
+
 type Status = "idle" | "running" | "finished";
 
 function beep() {
@@ -42,22 +62,24 @@ function buzz() {
 const nowMs = () => Date.now();
 
 export function BrewTimer({ recipe }: { recipe: Recipe }) {
+  const { t } = useI18n();
+  const router = useRouter();
   const [status, setStatus] = useState<Status>("idle");
-  const [elapsed, setElapsed] = useState(0); // seconds, float
-  const [currentIdx, setCurrentIdx] = useState(-1); // index of active pour step
+  const [elapsed, setElapsed] = useState(0);
+  const [currentIdx, setCurrentIdx] = useState(-1);
   const [rating, setRating] = useState(0);
   const [tags, setTags] = useState<string[]>([]);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const startRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastCueRef = useRef(-1);
 
-  const phases: Phase[] = recipe.pours
+  const phases = recipe.pours
     .slice()
-    .sort((a, b) => a.timeSec - b.timeSec)
-    .map((p) => ({ kind: "pour" as const, ...p }));
+    .sort((a, b) => a.timeSec - b.timeSec);
   const endSec = estimatedBrewSec(recipe);
 
   const stopTimer = () => {
@@ -73,7 +95,6 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
     const e = (nowMs() - startRef.current) / 1000;
     setElapsed(e);
 
-    // Which pour are we in?
     let idx = -1;
     phases.forEach((p, i) => {
       if (e >= p.timeSec) idx = i;
@@ -112,6 +133,10 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
     setElapsed(0);
     setCurrentIdx(-1);
     lastCueRef.current = -1;
+    setRating(0);
+    setTags([]);
+    setNotes("");
+    setSaveError(null);
   };
 
   useEffect(() => stopTimer, []);
@@ -140,11 +165,13 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
   const totalWater = Math.round(recipe.doseG * recipe.ratio);
   const waterDone = phases.slice(0, currentIdx + 1).reduce((s, p) => s + p.waterMl, 0);
 
-  const toggleTag = (t: string) =>
-    setTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
+  const toggleTag = (tag: string) =>
+    setTags((prev) => (prev.includes(tag) ? prev.filter((x) => x !== tag) : [...prev, tag]));
 
   const saveBrew = async () => {
+    if (saving) return;
     setSaving(true);
+    setSaveError(null);
     const brew: Brew = {
       recipeId: recipe.id,
       recipeSnapshot: recipe,
@@ -155,23 +182,32 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
       tasteTags: tags.length ? tags : undefined,
       notes: notes.trim() || undefined,
     };
-    await db.brews.add(brew);
-    setSaving(false);
-    reset();
-    setRating(0);
-    setTags([]);
-    setNotes("");
-    // Reflect "brewed" on home via a lightweight event.
-    window.dispatchEvent(new Event("brew-saved"));
+    try {
+      const res = await fetch("/api/brews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(brew),
+      });
+      if (res.status === 401) {
+        router.push("/login");
+        return;
+      }
+      if (!res.ok) throw new Error();
+      window.dispatchEvent(new Event("brew-saved"));
+      reset();
+    } catch {
+      setSaveError(t("error.generic"));
+      setSaving(false);
+    }
   };
 
   if (status === "finished") {
     return (
       <div className="rounded-2xl border border-amber-900/40 bg-stone-900 p-5">
-        <h2 className="text-lg font-semibold">☕ Brew finished — {fmt(endSec)}</h2>
-        <p className="mt-1 text-sm text-stone-400">How did it taste?</p>
+        <h2 className="text-lg font-semibold">{t("timer.finishTitle", { time: fmt(endSec) })}</h2>
+        <p className="mt-1 text-sm text-stone-400">{t("timer.finishDesc")}</p>
 
-        <div className="mt-3 flex gap-1.5" role="radiogroup" aria-label="Rating">
+        <div className="mt-3 flex gap-1.5" role="radiogroup" aria-label={t("timer.finishDesc")}>
           {[1, 2, 3, 4, 5].map((n) => (
             <button
               key={n}
@@ -179,7 +215,7 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
               className={`h-11 flex-1 rounded-xl text-lg transition ${
                 n <= rating ? "bg-amber-500 text-stone-950" : "bg-stone-800 text-stone-500"
               }`}
-              aria-label={`${n} stars`}
+              aria-label={t("timer.stars", { n })}
             >
               ★
             </button>
@@ -187,17 +223,17 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          {TASTE_TAGS.map((t) => (
+          {TASTE_TAG_KEYS.map((tag) => (
             <button
-              key={t}
-              onClick={() => toggleTag(t)}
+              key={tag}
+              onClick={() => toggleTag(tag)}
               className={`rounded-full px-3 py-1.5 text-xs transition ${
-                tags.includes(t)
+                tags.includes(tag)
                   ? "bg-amber-500 text-stone-950"
                   : "bg-stone-800 text-stone-300 hover:bg-stone-700"
               }`}
             >
-              {t}
+              {tagLabel(t, tag)}
             </button>
           ))}
         </div>
@@ -205,10 +241,12 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
         <textarea
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="Notes: grind tweak, pour technique, bean thoughts…"
+          placeholder={t("timer.notesPlaceholder")}
           rows={3}
           className="mt-4 w-full rounded-xl border border-stone-700 bg-stone-950 p-3 text-sm outline-none focus:border-amber-600"
         />
+
+        {saveError && <p className="mt-2 text-sm text-red-400">{saveError}</p>}
 
         <div className="mt-4 flex gap-2">
           <button
@@ -216,13 +254,13 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
             disabled={saving}
             className="flex-1 rounded-xl bg-amber-500 py-3 font-semibold text-stone-950 disabled:opacity-50"
           >
-            {saving ? "Saving…" : "Save brew"}
+            {saving ? t("common.saving") : t("timer.saveBrew")}
           </button>
           <button
             onClick={reset}
             className="rounded-xl border border-stone-700 px-4 text-stone-300 hover:bg-stone-800"
           >
-            Skip
+            {t("timer.skip")}
           </button>
         </div>
       </div>
@@ -231,10 +269,9 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
 
   return (
     <div className="rounded-2xl border border-amber-900/40 bg-stone-900 p-5">
-      {/* Elapsed + progress */}
       <div className="flex items-baseline justify-between">
         <span className="text-5xl font-light tabular-nums">{fmt(elapsed)}</span>
-        <span className="text-sm text-stone-400">/ ~{fmt(endSec)}</span>
+        <span className="text-sm text-stone-400">/~ {fmt(endSec)}</span>
       </div>
 
       <div className="mt-3 h-2 overflow-hidden rounded-full bg-stone-800">
@@ -244,30 +281,29 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
         />
       </div>
 
-      {/* Current instruction */}
       <div className="mt-4 min-h-[76px] rounded-xl bg-stone-950 p-4">
         {status === "idle" && (
           <p className="text-sm text-stone-400">
-            {phases.map((p) => `${fmt(p.timeSec)} ${p.label} (${p.waterMl}ml)`).join(" → ")}
+            {phases
+              .map((p) => t("timer.idleHint", { time: fmt(p.timeSec), label: p.label, ml: p.waterMl }))
+              .join(" → ")}
           </p>
         )}
         {status === "running" && active && (
           <>
-            <p className="text-xs uppercase tracking-wider text-amber-500">Now</p>
-            <p className="text-lg font-semibold">
-              {active.label} — {active.waterMl}ml
-            </p>
+            <p className="text-xs uppercase tracking-wider text-amber-500">{t("timer.now")}</p>
+            <p className="text-lg font-semibold">{t("timer.phase", { label: active.label, ml: active.waterMl })}</p>
             <p className="text-sm text-stone-400">
-              {waterDone}/{totalWater}ml poured
+              {t("timer.poured", { done: waterDone, total: totalWater })}
             </p>
           </>
         )}
         {status === "running" && !active && (
-          <p className="text-sm text-stone-400">Rinse the filter & add {recipe.doseG}g coffee…</p>
+          <p className="text-sm text-stone-400">{t("timer.rinse", { dose: recipe.doseG })}</p>
         )}
         {status === "running" && nextPour && (
           <p className="mt-1 text-sm text-stone-300">
-            Next: {nextPour.label} at {fmt(nextPour.timeSec)} ({nextPour.waterMl}ml)
+            {t("timer.next", { label: nextPour.label, time: fmt(nextPour.timeSec), ml: nextPour.waterMl })}
           </p>
         )}
       </div>
@@ -278,7 +314,7 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
             onClick={start}
             className="flex-1 rounded-xl bg-amber-500 py-3.5 text-lg font-semibold text-stone-950 active:scale-[0.98]"
           >
-            Start brewing
+            {t("timer.start")}
           </button>
         ) : (
           <>
@@ -286,13 +322,16 @@ export function BrewTimer({ recipe }: { recipe: Recipe }) {
               onClick={reset}
               className="rounded-xl border border-stone-700 px-5 text-stone-300 hover:bg-stone-800"
             >
-              Abort
+              {t("timer.abort")}
             </button>
             <button
-              onClick={() => setStatus("finished")}
+              onClick={() => {
+                stopTimer();
+                setStatus("finished");
+              }}
               className="flex-1 rounded-xl bg-amber-600 py-3.5 font-semibold text-stone-100"
             >
-              Finish early
+              {t("timer.finishEarly")}
             </button>
           </>
         )}

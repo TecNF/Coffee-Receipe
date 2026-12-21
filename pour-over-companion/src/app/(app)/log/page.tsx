@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { db, type Brew } from "@/lib/db";
+import type { Brew } from "@/lib/types";
+import { useI18n } from "@/lib/i18n";
+import { tagLabel } from "@/components/BrewTimer";
 
-function fmtDate(ms: number): string {
-  return new Date(ms).toLocaleDateString(undefined, {
+function fmtDate(ms: number, locale: string): string {
+  return new Date(ms).toLocaleString(locale, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -13,11 +15,18 @@ function fmtDate(ms: number): string {
 }
 
 export default function LogPage() {
+  const { t, locale } = useI18n();
   const [brews, setBrews] = useState<Brew[]>([]);
   const [filterRecipe, setFilterRecipe] = useState<string>("all");
+  const [loaded, setLoaded] = useState(false);
 
-  const load = () => db.brews.orderBy("startedAt").reverse().toArray().then(setBrews);
   useEffect(() => {
+    const load = () =>
+      fetch("/api/brews")
+        .then((r) => (r.ok ? r.json() : []))
+        .then((data: Brew[]) => setBrews(data))
+        .catch(() => {})
+        .finally(() => setLoaded(true));
     load();
     const onUpdate = () => load();
     window.addEventListener("brew-saved", onUpdate);
@@ -27,11 +36,10 @@ export default function LogPage() {
   const rated = brews.filter((b) => b.rating);
   const avg = rated.length ? rated.reduce((s, b) => s + (b.rating ?? 0), 0) / rated.length : 0;
 
-  // Group by recipe for "dial-in" insight: which recipe + bean combos score best.
   const byRecipe = new Map<string, { name: string; brews: Brew[] }>();
   brews.forEach((b) => {
     const key = String(b.recipeId ?? "adhoc");
-    const entry = byRecipe.get(key) ?? { name: b.recipeSnapshot?.name ?? "Ad hoc", brews: [] };
+    const entry = byRecipe.get(key) ?? { name: b.recipeSnapshot?.name ?? "—", brews: [] };
     entry.brews.push(b);
     byRecipe.set(key, entry);
   });
@@ -41,15 +49,7 @@ export default function LogPage() {
       const r = v.brews.filter((b) => b.rating);
       const a = r.length ? r.reduce((s, b) => s + (b.rating ?? 0), 0) / r.length : 0;
       const last = v.brews[0];
-      return {
-        key,
-        name: v.name,
-        count: v.brews.length,
-        avg: a,
-        ratedCount: r.length,
-        lastNote: last?.notes,
-        lastTags: last?.tasteTags,
-      };
+      return { key, name: v.name, avg: a, ratedCount: r.length, lastTags: last?.tasteTags };
     })
     .sort((a, b) => b.avg - a.avg);
 
@@ -61,33 +61,34 @@ export default function LogPage() {
 
   return (
     <div className="space-y-5">
-      <h1 className="text-xl font-semibold">Brew log</h1>
+      <h1 className="text-xl font-semibold">{t("log.title")}</h1>
 
-      {/* Stats */}
       <div className="grid grid-cols-3 gap-2 text-center">
-        <Stat label="Brews" value={String(brews.length)} />
-        <Stat label="Avg rating" value={rated.length ? avg.toFixed(1) : "—"} />
-        <Stat label="Recipes" value={String(byRecipe.size)} />
+        <Stat label={t("log.statBrews")} value={String(brews.length)} />
+        <Stat label={t("log.statAvg")} value={rated.length ? avg.toFixed(1) : "—"} />
+        <Stat label={t("log.statRecipes")} value={String(byRecipe.size)} />
       </div>
 
       {best && best.ratedCount > 0 && (
         <div className="rounded-2xl border border-amber-900/40 bg-stone-900 p-4">
-          <p className="text-xs uppercase tracking-wider text-amber-500">Dial-in insight</p>
+          <p className="text-xs uppercase tracking-wider text-amber-500">{t("log.insight")}</p>
           <p className="mt-1 text-sm text-stone-300">
-            <strong>{best.name}</strong> is your best performer — avg {best.avg.toFixed(1)}★ over{" "}
-            {best.ratedCount} rated brew{best.ratedCount === 1 ? "" : "s"}.
+            {best.ratedCount === 1
+              ? t("log.insightBody", { name: best.name, avg: best.avg.toFixed(1), n: best.ratedCount })
+              : t("log.insightBodyPlural", { name: best.name, avg: best.avg.toFixed(1), n: best.ratedCount })}
           </p>
           {best.lastTags && best.lastTags.length > 0 && (
-            <p className="mt-1 text-xs text-stone-500">Last time: {best.lastTags.join(", ")}</p>
+            <p className="mt-1 text-xs text-stone-500">
+              {t("log.insightLast", { tags: best.lastTags.map((x) => tagLabel(t, x)).join(", ") })}
+            </p>
           )}
         </div>
       )}
 
-      {/* Filter chips */}
       {insights.length > 1 && (
-        <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4">
+        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
           <Chip active={filterRecipe === "all"} onClick={() => setFilterRecipe("all")}>
-            All
+            {t("log.filterAll")}
           </Chip>
           {insights.map((i) => (
             <Chip key={i.key} active={filterRecipe === i.key} onClick={() => setFilterRecipe(i.key)}>
@@ -97,10 +98,8 @@ export default function LogPage() {
         </div>
       )}
 
-      {brews.length === 0 && (
-        <p className="mt-12 text-center text-sm text-stone-400">
-          No brews logged yet — run your first guided brew and it&apos;ll land here. ☕
-        </p>
+      {loaded && brews.length === 0 && (
+        <p className="mt-12 text-center text-sm text-stone-400">{t("log.empty")}</p>
       )}
 
       <ul className="space-y-3">
@@ -108,10 +107,13 @@ export default function LogPage() {
           <li key={b.id} className="rounded-2xl border border-stone-800 bg-stone-900 p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className="text-sm font-semibold">{b.recipeSnapshot?.name ?? "Ad hoc brew"}</p>
+                <p className="text-sm font-semibold">{b.recipeSnapshot?.name ?? "—"}</p>
                 <p className="text-xs text-stone-500">
-                  {fmtDate(b.startedAt)} · {Math.floor(b.durationSec / 60)}:
-                  {(b.durationSec % 60).toString().padStart(2, "0")}
+                  {fmtDate(b.startedAt, locale)} ·{" "}
+                  {t("log.duration", {
+                    m: Math.floor(b.durationSec / 60),
+                    s: (b.durationSec % 60).toString().padStart(2, "0"),
+                  })}
                   {b.beanName ? ` · ${b.beanName}` : ""}
                 </p>
               </div>
@@ -121,14 +123,14 @@ export default function LogPage() {
                   <span className="text-stone-600">{"★".repeat(5 - b.rating)}</span>
                 </span>
               ) : (
-                <span className="shrink-0 text-xs text-stone-600">unrated</span>
+                <span className="shrink-0 text-xs text-stone-600">{t("log.unrated")}</span>
               )}
             </div>
             {b.tasteTags && b.tasteTags.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {b.tasteTags.map((t) => (
-                  <span key={t} className="rounded-full bg-stone-800 px-2 py-0.5 text-xs text-stone-300">
-                    {t}
+                {b.tasteTags.map((tag) => (
+                  <span key={tag} className="rounded-full bg-stone-800 px-2 py-0.5 text-xs text-stone-300">
+                    {tagLabel(t, tag)}
                   </span>
                 ))}
               </div>

@@ -1,35 +1,47 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { db, type Bean } from "@/lib/db";
+import { useCallback, useEffect, useState } from "react";
+import type { Bean } from "@/lib/types";
+import { useI18n } from "@/lib/i18n";
 
-const ROASTS: Bean["roastLevel"][] = ["light", "medium", "medium-dark", "dark"];
+const ROASTS: NonNullable<Bean["roastLevel"]>[] = ["light", "medium", "medium-dark", "dark"];
 
 // Module-level snapshot so render stays pure (react-hooks/purity).
 const NOW = Date.now();
 const DAY_MS = 86400000;
 
 export default function BeansPage() {
+  const { t } = useI18n();
   const [beans, setBeans] = useState<Bean[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Bean | null>(null);
 
-  const load = () => db.beans.orderBy("finished").toArray().then(setBeans);
+  const load = useCallback(() => {
+    fetch("/api/beans")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data: Bean[]) => setBeans(data))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const open = beans.filter((b) => !b.finished);
   const finished = beans.filter((b) => b.finished);
 
   const toggleFinished = async (b: Bean) => {
-    await db.beans.update(b.id!, { finished: !b.finished });
+    await fetch(`/api/beans/${b.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...b, finished: !b.finished }),
+    }).catch(() => {});
     load();
   };
 
   const remove = async (b: Bean) => {
-    if (!confirm(`Delete "${b.name}"?`)) return;
-    await db.beans.delete(b.id!);
+    if (!confirm(t("beans.confirmDelete", { name: b.name }))) return;
+    await fetch(`/api/beans/${b.id}`, { method: "DELETE" }).catch(() => {});
     load();
   };
 
@@ -41,7 +53,7 @@ export default function BeansPage() {
   return (
     <div className="space-y-4">
       <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Beans</h1>
+        <h1 className="text-xl font-semibold">{t("beans.title")}</h1>
         <button
           onClick={() => {
             setEditing(null);
@@ -49,7 +61,7 @@ export default function BeansPage() {
           }}
           className="text-sm text-amber-400 hover:text-amber-300"
         >
-          {showForm ? "Close" : "+ New"}
+          {showForm ? t("common.close") : t("beans.new")}
         </button>
       </header>
 
@@ -65,9 +77,7 @@ export default function BeansPage() {
       )}
 
       {open.length === 0 && !showForm && (
-        <p className="mt-12 text-center text-sm text-stone-400">
-          No open bags — add the one you&apos;re brewing from.
-        </p>
+        <p className="mt-12 text-center text-sm text-stone-400">{t("beans.empty")}</p>
       )}
 
       <ul className="space-y-3">
@@ -81,7 +91,7 @@ export default function BeansPage() {
       {finished.length > 0 && (
         <>
           <h2 className="pt-2 text-xs font-semibold uppercase tracking-wider text-stone-500">
-            Finished
+            {t("beans.finished")}
           </h2>
           <ul className="space-y-3">
             {finished.map((b) => (
@@ -107,9 +117,17 @@ function BeanCard({
   onEdit: () => void;
   onRemove: () => void;
 }) {
+  const { t } = useI18n();
   const days = bean.roastDate
     ? Math.max(0, Math.floor((NOW - new Date(bean.roastDate).getTime()) / DAY_MS))
     : null;
+
+  const roastLabel: Record<NonNullable<Bean["roastLevel"]>, string> = {
+    light: t("beans.roast.light"),
+    medium: t("beans.roast.medium"),
+    "medium-dark": t("beans.roast.mediumDark"),
+    dark: t("beans.roast.dark"),
+  };
 
   return (
     <div className="rounded-2xl border border-stone-800 bg-stone-900 p-4">
@@ -117,22 +135,22 @@ function BeanCard({
         <div className="min-w-0">
           <p className="font-semibold">{bean.name}</p>
           <p className="mt-0.5 text-sm text-stone-400">
-            {[bean.origin, bean.roastLevel && `${bean.roastLevel} roast`].filter(Boolean).join(" · ")}
+            {[bean.origin, bean.roastLevel && roastLabel[bean.roastLevel]].filter(Boolean).join(" · ")}
           </p>
           {days !== null && (
             <p className="mt-1 text-xs text-stone-500">
-              Roasted {days} day{days === 1 ? "" : "s"} ago
-              {days < 7 ? " — fresh! 🎉" : days > 30 ? " — past peak?" : ""}
+              {days === 1 ? t("beans.roasted", { days }) : t("beans.roastedPlural", { days })}
+              {days < 7 ? t("beans.fresh") : days > 30 ? t("beans.pastPeak") : ""}
             </p>
           )}
           {bean.notes && <p className="mt-1 text-xs italic text-stone-500">{bean.notes}</p>}
         </div>
         <div className="flex shrink-0 gap-2 text-xs">
           <button onClick={onEdit} className="text-amber-400 hover:text-amber-300">
-            Edit
+            {t("common.edit")}
           </button>
           <button onClick={onToggle} className="text-stone-400 hover:text-stone-200">
-            {bean.finished ? "Reopen" : "Finish"}
+            {bean.finished ? t("beans.reopen") : t("beans.finish")}
           </button>
           <button onClick={onRemove} className="text-stone-600 hover:text-red-400">
             ✕
@@ -143,23 +161,20 @@ function BeanCard({
   );
 }
 
-function BeanForm({
-  initial,
-  onDone,
-}: {
-  initial?: Bean;
-  onDone: () => void;
-}) {
+function BeanForm({ initial, onDone }: { initial?: Bean; onDone: () => void }) {
+  const { t } = useI18n();
   const [name, setName] = useState(initial?.name ?? "");
   const [origin, setOrigin] = useState(initial?.origin ?? "");
   const [roastLevel, setRoastLevel] = useState<Bean["roastLevel"]>(initial?.roastLevel ?? "medium");
   const [roastDate, setRoastDate] = useState(initial?.roastDate ?? "");
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const save = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || saving) return;
     setSaving(true);
+    setError(null);
     const bean: Bean = {
       name: name.trim(),
       origin: origin.trim() || undefined,
@@ -168,9 +183,25 @@ function BeanForm({
       notes: notes.trim() || undefined,
       finished: initial?.finished ?? false,
     };
-    if (initial?.id) await db.beans.update(initial.id, bean);
-    else await db.beans.add(bean);
-    onDone();
+    try {
+      const res = await fetch(initial?.id ? `/api/beans/${initial.id}` : "/api/beans", {
+        method: initial?.id ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bean),
+      });
+      if (!res.ok) throw new Error();
+      onDone();
+    } catch {
+      setError(t("error.generic"));
+      setSaving(false);
+    }
+  };
+
+  const roastLabel: Record<NonNullable<Bean["roastLevel"]>, string> = {
+    light: t("beans.roast.light"),
+    medium: t("beans.roast.medium"),
+    "medium-dark": t("beans.roast.mediumDark"),
+    dark: t("beans.roast.dark"),
   };
 
   return (
@@ -178,7 +209,7 @@ function BeanForm({
       <input
         value={name}
         onChange={(e) => setName(e.target.value)}
-        placeholder="Bean name (e.g. Yirgacheffe)"
+        placeholder={t("beans.formName")}
         className={inputCls}
         autoFocus
       />
@@ -186,7 +217,7 @@ function BeanForm({
         <input
           value={origin}
           onChange={(e) => setOrigin(e.target.value)}
-          placeholder="Origin"
+          placeholder={t("beans.formOrigin")}
           className={inputCls}
         />
         <select
@@ -196,13 +227,13 @@ function BeanForm({
         >
           {ROASTS.map((r) => (
             <option key={r} value={r}>
-              {r}
+              {roastLabel[r]}
             </option>
           ))}
         </select>
       </div>
       <label className="block">
-        <span className="mb-1 block text-xs text-stone-500">Roast date</span>
+        <span className="mb-1 block text-xs text-stone-500">{t("beans.formRoastDate")}</span>
         <input
           type="date"
           value={roastDate}
@@ -213,20 +244,21 @@ function BeanForm({
       <textarea
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
-        placeholder="Notes (processing, flavor impressions…)"
+        placeholder={t("beans.formNotes")}
         rows={2}
         className={inputCls}
       />
+      {error && <p className="text-sm text-red-400">{error}</p>}
       <div className="flex gap-2">
         <button
           onClick={save}
           disabled={saving}
           className="flex-1 rounded-xl bg-amber-500 py-2.5 text-sm font-semibold text-stone-950 disabled:opacity-50"
         >
-          {saving ? "Saving…" : initial ? "Update bean" : "Add bean"}
+          {saving ? t("common.saving") : initial ? t("beans.formUpdate") : t("beans.formAdd")}
         </button>
         <button onClick={onDone} className="rounded-xl border border-stone-700 px-4 text-sm text-stone-300">
-          Cancel
+          {t("common.cancel")}
         </button>
       </div>
     </div>

@@ -2,20 +2,33 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { db, estimatedBrewSec, totalWaterMl, type Recipe } from "@/lib/db";
+import { estimatedBrewSec, totalWaterMl } from "@/lib/brewing";
+import type { Bean, Recipe } from "@/lib/types";
+import { useI18n } from "@/lib/i18n";
 
 export default function RecipesPage() {
+  const { t } = useI18n();
   const [recipes, setRecipes] = useState<Recipe[]>([]);
-  const [beans, setBeans] = useState<{ id?: number; name: string }[]>([]);
+  const [beans, setBeans] = useState<Bean[]>([]);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     const load = () => {
-      db.recipes.toArray().then(setRecipes);
-      db.beans.toArray().then(setBeans);
+      Promise.all([
+        fetch("/api/recipes").then((r) => (r.ok ? r.json() : [])),
+        fetch("/api/beans").then((r) => (r.ok ? r.json() : [])),
+      ])
+        .then(([r, b]: [Recipe[], Bean[]]) => {
+          setRecipes(r);
+          setBeans(b);
+        })
+        .catch(() => {})
+        .finally(() => setLoaded(true));
     };
     load();
-    window.addEventListener("focus", load);
-    return () => window.removeEventListener("focus", load);
+    const onUpdate = () => load();
+    window.addEventListener("brew-saved", onUpdate);
+    return () => window.removeEventListener("brew-saved", onUpdate);
   }, []);
 
   const beanName = (id?: number) => beans.find((b) => b.id === id)?.name;
@@ -23,16 +36,14 @@ export default function RecipesPage() {
   return (
     <div className="space-y-4">
       <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Recipes</h1>
+        <h1 className="text-xl font-semibold">{t("recipes.title")}</h1>
         <Link href="/recipes/new" className="text-sm text-amber-400 hover:text-amber-300">
-          + New
+          {t("recipes.new")}
         </Link>
       </header>
 
-      {recipes.length === 0 && (
-        <p className="mt-12 text-center text-sm text-stone-400">
-          No recipes yet — make one and it&apos;ll show up here.
-        </p>
+      {loaded && recipes.length === 0 && (
+        <p className="mt-12 text-center text-sm text-stone-400">{t("recipes.empty")}</p>
       )}
 
       <ul className="space-y-3">
@@ -44,7 +55,9 @@ export default function RecipesPage() {
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold">{r.name}</span>
-                <span className="text-xs text-stone-500">~{estimatedBrewSec(r)}s</span>
+                <span className="text-xs text-stone-500">
+                  {t("recipes.est", { sec: estimatedBrewSec(r) })}
+                </span>
               </div>
               <p className="mt-1 text-sm text-stone-400">
                 {r.doseG}g · 1:{r.ratio} · {Math.round(totalWaterMl(r))}ml · {r.tempC}°C

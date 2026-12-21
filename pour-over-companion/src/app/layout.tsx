@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import { Nav } from "@/components/Nav";
+import { I18nProvider } from "@/lib/i18n";
 import { ServiceWorker } from "@/components/ServiceWorker";
 
 export const metadata: Metadata = {
@@ -22,8 +22,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body className="min-h-dvh bg-stone-950 text-stone-100 antialiased">
         <ServiceWorker />
-        <main className="mx-auto w-full max-w-lg px-4 pt-6 pb-28">{children}</main>
-        <Nav />
+        <I18nProvider>{children}</I18nProvider>
       </body>
     </html>
   );

@@ -21,6 +21,9 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET" || new URL(request.url).origin !== location.origin) return;
 
+  // Never cache API calls: they carry auth-scoped, per-user data.
+  if (new URL(request.url).pathname.startsWith("/api/")) return;
+
   // Navigation: network first, fall back to cached shell (app works offline).
   if (request.mode === "navigate") {
     event.respondWith(

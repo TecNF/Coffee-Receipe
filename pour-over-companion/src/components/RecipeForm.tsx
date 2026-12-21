@@ -2,9 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { db, defaultPours, type Bean, type PourStep, type Recipe } from "@/lib/db";
+import { defaultPours } from "@/lib/brewing";
+import type { Bean, PourStep, Recipe } from "@/lib/types";
+import { useI18n } from "@/lib/i18n";
 
 export function RecipeForm({ initial }: { initial?: Recipe }) {
+  const { t } = useI18n();
   const router = useRouter();
   const [name, setName] = useState(initial?.name ?? "V60");
   const [doseG, setDoseG] = useState(initial?.doseG ?? 15);
@@ -15,12 +18,15 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
   const [beans, setBeans] = useState<Bean[]>([]);
   const [pours, setPours] = useState<PourStep[]>(initial?.pours ?? defaultPours(15, 16));
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    db.beans.filter((b) => !b.finished).toArray().then(setBeans);
+    fetch("/api/beans")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data: Bean[]) => setBeans(data.filter((b) => !b.finished)))
+      .catch(() => setBeans([]));
   }, []);
 
-  // Regenerate pours when dose/ratio changes and user hasn't customized (on create only).
   const regenerate = () => setPours(defaultPours(Number(doseG) || 15, Number(ratio) || 16));
 
   const updatePour = (i: number, patch: Partial<PourStep>) =>
@@ -33,8 +39,9 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
     ]);
 
   const save = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || saving) return;
     setSaving(true);
+    setError(null);
     const recipe: Recipe = {
       name: name.trim(),
       doseG: Number(doseG),
@@ -46,35 +53,57 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
         .sort((a, b) => a.timeSec - b.timeSec),
       beanId,
     };
-    if (initial?.id) await db.recipes.put({ ...recipe, id: initial.id });
-    else await db.recipes.add(recipe);
-    router.push("/recipes");
+    try {
+      const res = await fetch(initial?.id ? `/api/recipes/${initial.id}` : "/api/recipes", {
+        method: initial?.id ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(recipe),
+      });
+      if (res.status === 401) {
+        router.push("/login");
+        return;
+      }
+      if (!res.ok) throw new Error();
+      router.push("/recipes");
+      router.refresh();
+    } catch {
+      setError(t("error.generic"));
+      setSaving(false);
+    }
   };
 
   const remove = async () => {
     if (!initial?.id) return;
-    if (!confirm("Delete this recipe?")) return;
-    await db.recipes.delete(initial.id);
-    router.push("/recipes");
+    if (!confirm(t("recipes.confirmDelete"))) return;
+    try {
+      await fetch(`/api/recipes/${initial.id}`, { method: "DELETE" });
+      router.push("/recipes");
+      router.refresh();
+    } catch {
+      setError(t("error.generic"));
+    }
   };
 
   const total = Math.round((Number(doseG) || 0) * (Number(ratio) || 0));
+  const lastPour = pours.length ? Math.max(...pours.map((p) => Number(p.timeSec) || 0)) : 0;
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">{initial ? "Edit recipe" : "New recipe"}</h1>
+      <h1 className="text-xl font-semibold">
+        {initial ? t("recipes.editTitle") : t("recipes.newTitle")}
+      </h1>
 
-      <Field label="Name">
+      <Field label={t("recipes.field.name")}>
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
           className={inputCls}
-          placeholder="V60 · Ethiopia"
+          placeholder={t("recipes.namePlaceholder")}
         />
       </Field>
 
       <div className="grid grid-cols-3 gap-3">
-        <Field label="Dose (g)">
+        <Field label={t("recipes.field.dose")}>
           <input
             type="number"
             value={doseG}
@@ -82,7 +111,7 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
             className={inputCls}
           />
         </Field>
-        <Field label="Ratio 1:">
+        <Field label={t("recipes.field.ratio")}>
           <input
             type="number"
             value={ratio}
@@ -90,7 +119,7 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
             className={inputCls}
           />
         </Field>
-        <Field label="Temp (°C)">
+        <Field label={t("recipes.field.temp")}>
           <input
             type="number"
             value={tempC}
@@ -101,25 +130,25 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
       </div>
 
       <div className="rounded-xl bg-stone-900 p-3 text-center text-sm text-stone-300">
-        Total water: <strong className="tabular-nums text-amber-400">{total}ml</strong>
+        {t("recipes.totalWater", { ml: total })}
       </div>
 
-      <Field label="Grind setting">
+      <Field label={t("recipes.field.grind")}>
         <input
           value={grind}
           onChange={(e) => setGrind(e.target.value)}
           className={inputCls}
-          placeholder="medium-fine · 2.4 on JX"
+          placeholder={t("recipes.grindPlaceholder")}
         />
       </Field>
 
-      <Field label="Bean (optional)">
+      <Field label={t("recipes.field.bean")}>
         <select
           value={beanId ?? ""}
           onChange={(e) => setBeanId(e.target.value ? Number(e.target.value) : undefined)}
           className={inputCls}
         >
-          <option value="">— none —</option>
+          <option value="">{t("recipes.field.none")}</option>
           {beans.map((b) => (
             <option key={b.id} value={b.id}>
               {b.name}
@@ -128,14 +157,13 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
         </select>
       </Field>
 
-      {/* Pour schedule */}
       <div className="rounded-2xl border border-stone-800 p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-stone-400">
-            Pour schedule
+            {t("recipes.pourSchedule")}
           </h2>
           <button onClick={regenerate} className="text-xs text-amber-400 hover:text-amber-300">
-            Auto
+            {t("recipes.auto")}
           </button>
         </div>
 
@@ -152,19 +180,19 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
                 value={p.timeSec}
                 onChange={(e) => updatePour(i, { timeSec: Number(e.target.value) })}
                 className="w-16 rounded-lg border border-stone-700 bg-stone-950 px-2 py-2 text-sm tabular-nums outline-none focus:border-amber-600"
-                aria-label="Start time (seconds)"
+                aria-label={t("recipes.ariaTime")}
               />
               <input
                 type="number"
                 value={p.waterMl}
                 onChange={(e) => updatePour(i, { waterMl: Number(e.target.value) })}
                 className="w-16 rounded-lg border border-stone-700 bg-stone-950 px-2 py-2 text-sm tabular-nums outline-none focus:border-amber-600"
-                aria-label="Water (ml)"
+                aria-label={t("recipes.ariaWater")}
               />
               <button
                 onClick={() => setPours((prev) => prev.filter((_, idx) => idx !== i))}
                 className="text-stone-600 hover:text-red-400"
-                aria-label="Remove pour"
+                aria-label={t("recipes.ariaRemove")}
               >
                 ✕
               </button>
@@ -173,14 +201,13 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
         </ul>
 
         <button onClick={addPour} className="mt-3 text-sm text-amber-400 hover:text-amber-300">
-          + Add pour
+          {t("recipes.addPour")}
         </button>
 
-        <p className="mt-3 text-xs text-stone-500">
-          Times are seconds from brew start · est. finish ~
-          {(pours.length ? Math.max(...pours.map((p) => Number(p.timeSec) || 0)) : 0) + 45}s
-        </p>
+        <p className="mt-3 text-xs text-stone-500">{t("recipes.timeHint", { sec: lastPour + 45 })}</p>
       </div>
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
 
       <div className="flex gap-2">
         <button
@@ -188,14 +215,14 @@ export function RecipeForm({ initial }: { initial?: Recipe }) {
           disabled={saving}
           className="flex-1 rounded-xl bg-amber-500 py-3 font-semibold text-stone-950 disabled:opacity-50"
         >
-          {saving ? "Saving…" : "Save recipe"}
+          {saving ? t("common.saving") : t("recipes.save")}
         </button>
         {initial?.id && (
           <button
             onClick={remove}
             className="rounded-xl border border-red-900 px-4 text-red-400 hover:bg-red-950"
           >
-            Delete
+            {t("common.delete")}
           </button>
         )}
       </div>
