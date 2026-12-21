@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useI18n, LANG_LABELS, type Lang } from "@/lib/i18n";
+import { getBreachFlag, getServerBreachFlag, setBreachFlag, subscribeBreach } from "@/lib/breachFlag";
 import type { SessionUser } from "@/lib/types";
 
 const LANGS: Lang[] = ["en", "zh", "ja"];
@@ -34,8 +36,10 @@ export function LanguageSwitcher() {
 export function TopBar({ user }: { user: SessionUser }) {
   const { t } = useI18n();
   const router = useRouter();
+  const breached = useSyncExternalStore(subscribeBreach, getBreachFlag, getServerBreachFlag);
 
   const logout = async () => {
+    setBreachFlag(false);
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     router.push("/login");
     router.refresh();
@@ -47,12 +51,19 @@ export function TopBar({ user }: { user: SessionUser }) {
         <Link href="/" className="text-lg" aria-label="Pour-Over Brew Companion">
           ☕
         </Link>
-        <div className="min-w-0 flex-1 truncate text-sm">
-          <span className="font-semibold">{user.username}</span>{" "}
+        <Link href="/account" className="min-w-0 flex-1 truncate text-sm hover:opacity-80">
+          <span className="font-semibold">
+            {breached && (
+              <span title={t("account.breach")} className="mr-1 text-amber-400">
+                ⚠️
+              </span>
+            )}
+            {user.username}
+          </span>{" "}
           <span className="text-xs text-stone-500">
             · {user.role === "admin" ? t("topbar.role.admin") : t("topbar.role.member")}
           </span>
-        </div>
+        </Link>
         {user.role === "admin" && (
           <Link
             href="/users"

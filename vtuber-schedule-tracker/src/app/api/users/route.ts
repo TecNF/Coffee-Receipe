@@ -30,7 +30,7 @@ export async function POST(req: Request): Promise<Response> {
     password?: string;
     role?: string;
   };
-  if (!body?.username?.trim() || !body.password || body.password.length < 6) {
+  if (!body?.username?.trim() || !body.password || body.password.length < 8) {
     return Response.json({ error: "invalid_user" }, { status: 400 });
   }
   if (body.role !== "admin" && body.role !== "member") {

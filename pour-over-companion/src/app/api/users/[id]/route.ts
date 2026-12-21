@@ -28,7 +28,7 @@ export async function PATCH(req: Request, { params }: Params): Promise<Response>
     db.prepare("UPDATE users SET role = ? WHERE id = ?").run(body.role, targetId);
   }
   if (body?.password) {
-    if (body.password.length < 6) return Response.json({ error: "weak_password" }, { status: 400 });
+    if (body.password.length < 8) return Response.json({ error: "weak_password" }, { status: 400 });
     db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(body.password), targetId);
     // Changing a password revokes all that user's sessions.
     db.prepare("DELETE FROM sessions WHERE user_id = ?").run(targetId);

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useI18n } from "@/lib/i18n";
+import { setBreachFlag } from "@/lib/breachFlag";
 import { LanguageSwitcher } from "@/components/TopBar";
 
 export default function LoginPage() {
@@ -29,6 +30,8 @@ export default function LoginPage() {
         return;
       }
       if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json().catch(() => ({}))) as { weak?: boolean };
+      setBreachFlag(Boolean(data.weak));
       router.push("/");
       router.refresh();
     } catch {
