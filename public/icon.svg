@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#1c1410"/>
+  <!-- dripper cone -->
+  <path d="M156 176h200l-56 128h-88z" fill="#e8a05c"/>
+  <!-- carafe -->
+  <path d="M188 320h136v40a56 56 0 0 1-56 56h-24a56 56 0 0 1-56-56z" fill="#c96f2e"/>
+  <!-- steam -->
+  <path d="M236 140c0-16 16-16 16-32s-16-16-16-32" stroke="#f5e6d3" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <path d="M276 140c0-16 16-16 16-32s-16-16-16-32" stroke="#f5e6d3" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <!-- drip -->
+  <circle cx="256" cy="308" r="8" fill="#f5e6d3"/>
+</svg>
