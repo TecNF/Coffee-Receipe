@@ -59,21 +59,41 @@ CREATE INDEX IF NOT EXISTS idx_streams_start ON streams(start_time);
 CREATE INDEX IF NOT EXISTS idx_streams_channel ON streams(platform, channel_key);
 `;
 
+/** Blocking sleep without a shell — works on Windows, Linux, and in build workers. */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function create(): Database.Database {
   const dir = path.join(process.cwd(), "data");
   fs.mkdirSync(dir, { recursive: true });
   const sqlite = new Database(path.join(dir, "app.db"));
-  sqlite.pragma("journal_mode = WAL");
-  sqlite.pragma("foreign_keys = ON");
-  sqlite.exec(SCHEMA);
+  // `next build` imports every route in parallel workers; on a fresh checkout
+  // they all open this database at once. Wait for the lock instead of failing
+  // with SQLITE_BUSY, then retry the WAL/schema setup a few times.
+  sqlite.pragma("busy_timeout = 5000");
 
-  const admin = sqlite.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
-  if (!admin) {
-    sqlite
-      .prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
-      .run("admin", hashPassword(process.env.ADMIN_PASSWORD ?? "admin123"));
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      sqlite.pragma("journal_mode = WAL");
+      sqlite.pragma("foreign_keys = ON");
+      sqlite.exec(SCHEMA);
+
+      const admin = sqlite.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
+      if (!admin) {
+        // OR IGNORE: a parallel worker may seed the admin a moment earlier.
+        sqlite
+          .prepare("INSERT OR IGNORE INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
+          .run("admin", hashPassword(process.env.ADMIN_PASSWORD ?? "admin123"));
+      }
+      return sqlite;
+    } catch (err) {
+      lastError = err;
+      sleepSync(150);
+    }
   }
-  return sqlite;
+  throw lastError;
 }
 
 const g = globalThis as unknown as { __vtDb?: Database.Database };
