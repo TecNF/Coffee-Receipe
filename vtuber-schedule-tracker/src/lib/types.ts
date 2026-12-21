@@ -3,12 +3,22 @@ export type Platform = "youtube" | "twitch";
 export interface Channel {
   /** Stable id: YouTube channelId (UC…) or Twitch broadcaster id. */
   id: string;
+  /** DB row id (server-stored follows). */
+  rowId?: number;
+  userId?: number;
   platform: Platform;
   /** Handle as the user typed it (for YouTube: @handle; Twitch: login). */
   handle: string;
   name: string;
   url: string;
   avatar?: string;
+}
+
+/** Public shape of an authenticated user (never includes the password hash). */
+export interface SessionUser {
+  id: number;
+  username: string;
+  role: "admin" | "member";
 }
 
 export interface ScheduleItem {

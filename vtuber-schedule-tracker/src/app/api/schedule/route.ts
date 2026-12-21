@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { unauthorized, userFromRequest } from "@/lib/auth";
 import { getQuota } from "@/lib/cache";
+import { db } from "@/lib/db";
 import { fetchYouTubeSchedule, hasYouTubeKey } from "@/lib/youtube";
 import { fetchTwitchSchedule, hasTwitchCreds } from "@/lib/twitch";
 import type { Channel, ScheduleItem, ScheduleResult } from "@/lib/types";
@@ -11,8 +13,14 @@ import type { Channel, ScheduleItem, ScheduleResult } from "@/lib/types";
  * in parallel and degrades per-channel (one dead API ≠ dead dashboard).
  * With no API keys configured we return deterministic demo data so the
  * UI is fully explorable before you fetch keys.
+ *
+ * In live-api mode every observed item is upserted into the `streams`
+ * table — that history powers the Analysis tab.
  */
-export async function POST(req: Request): Promise<NextResponse<ScheduleResult>> {
+export async function POST(req: Request): Promise<Response> {
+  const user = userFromRequest(req);
+  if (!user) return unauthorized();
+
   const { channels } = (await req.json().catch(() => ({}))) as { channels?: Channel[] };
 
   if (!channels?.length) {
@@ -54,8 +62,40 @@ export async function POST(req: Request): Promise<NextResponse<ScheduleResult>> 
     })
   );
 
+  // Persist observations for analysis (upsert; refresh last_seen).
+  const upsert = db.prepare(
+    `INSERT INTO streams (platform, channel_key, ext_id, title, url, status, start_time, end_time, viewers, thumbnail)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (platform, channel_key, ext_id) DO UPDATE SET
+       title = excluded.title,
+       status = excluded.status,
+       end_time = excluded.end_time,
+       viewers = COALESCE(excluded.viewers, streams.viewers),
+       last_seen = datetime('now')`
+  );
+  const tx = db.transaction((list: ScheduleItem[]) => {
+    for (const it of list) {
+      upsert.run(
+        it.platform,
+        it.channelId,
+        it.id,
+        it.title,
+        it.url,
+        it.status,
+        it.start,
+        it.end ?? null,
+        it.viewers ?? null,
+        it.thumbnail ?? null
+      );
+    }
+  });
+  try {
+    tx(items);
+  } catch {
+    // Analysis history is best-effort; never fail the schedule response.
+  }
+
   items.sort((a, b) => {
-    // Live first, then soonest upcoming.
     if (a.status !== b.status) return a.status === "live" ? -1 : 1;
     return new Date(a.start).getTime() - new Date(b.start).getTime();
   });
@@ -77,7 +117,6 @@ function demoResult(channels: Channel[]): ScheduleResult {
   const items: ScheduleItem[] = [];
 
   channels.forEach((ch, i) => {
-    // First channel appears live, the rest get upcoming slots.
     if (i === 0) {
       items.push({
         id: `demo-live-${ch.id}`,

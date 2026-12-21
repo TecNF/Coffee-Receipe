@@ -2,47 +2,86 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useChannels } from "@/lib/useChannels";
+import { useRouter } from "next/navigation";
 import type { Channel, ScheduleItem, ScheduleResult } from "@/lib/types";
+import { useI18n, type DictKey } from "@/lib/i18n";
+
+function untilKey(iso: string, t: (k: DictKey, v?: Record<string, string | number>) => string): string {
+  const diff = new Date(iso).getTime() - Date.now();
+  if (diff <= 0) return t("home.inMin", { m: 0 });
+  const mins = Math.round(diff / 60000);
+  if (mins < 60) return t("home.inMin", { m: mins });
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return t("home.inHm", { h: hrs, m: mins % 60 });
+  return t("home.inD", { d: Math.round(hrs / 24) });
+}
+
+function dayLabel(iso: string, t: (k: DictKey) => string): string {
+  const d = new Date(iso);
+  const today = new Date();
+  const tomorrow = new Date(today.getTime() + 86400000);
+  if (d.toDateString() === today.toDateString()) return t("home.today");
+  if (d.toDateString() === tomorrow.toDateString()) return t("home.tomorrow");
+  return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+}
 
 function fmtTime(iso: string): string {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-function fmtDay(iso: string): string {
-  const d = new Date(iso);
-  const today = new Date();
-  const tomorrow = new Date(today.getTime() + 86400000);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === tomorrow.toDateString()) return "Tomorrow";
-  return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
-}
-
-function untilText(iso: string): string {
-  const diff = new Date(iso).getTime() - Date.now();
-  if (diff <= 0) return "now";
-  const mins = Math.round(diff / 60000);
-  if (mins < 60) return `in ${mins}m`;
-  const hrs = Math.round(mins / 60);
-  if (hrs < 24) return `in ${hrs}h ${mins % 60}m`;
-  return `in ${Math.round(hrs / 24)}d`;
-}
-
-function viewersText(n?: number): string {
-  if (n === undefined) return "";
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k watching` : `${n} watching`;
-}
-
 export default function SchedulePage() {
-  const { channels, loaded } = useChannels();
+  const { t } = useI18n();
+  const router = useRouter();
+  const [channels, setChannels] = useState<Channel[]>([]);
   const [result, setResult] = useState<ScheduleResult | null>(null);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Load follows from the server (migrating any legacy localStorage list).
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        // One-time migration from the pre-login localStorage list.
+        try {
+          const raw = localStorage.getItem("vt-channels:v1");
+          if (raw) {
+            const legacy = JSON.parse(raw) as Channel[];
+            if (Array.isArray(legacy) && legacy.length > 0) {
+              await fetch("/api/channels", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ channels: legacy }),
+              }).catch(() => {});
+            }
+            localStorage.removeItem("vt-channels:v1");
+          }
+        } catch {
+          /* ignore corrupted storage */
+        }
+
+        const res = await fetch("/api/channels");
+        if (res.status === 401) {
+          router.push("/login");
+          return;
+        }
+        if (!res.ok) throw new Error();
+        if (alive) setChannels((await res.json()) as Channel[]);
+      } catch {
+        if (alive) setError(t("error.network"));
+      } finally {
+        if (alive) setLoaded(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [router, t]);
+
   const fetchSchedule = useCallback(async (chans: Channel[]) => {
-    // Yield once before touching state: callers include a60s effect, and
-    // react-hooks/set-state-in-effect forbids synchronous setState there.
+    // Yield once before touching state (react-hooks/set-state-in-effect).
     await Promise.resolve();
     if (chans.length === 0) {
       setResult({ items: [], errors: [], meta: { mode: "demo", cachedAt: null, quotaCost: 0 } });
@@ -56,21 +95,22 @@ export default function SchedulePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ channels: chans }),
       });
+      if (res.status === 401) {
+        router.push("/login");
+        return;
+      }
       if (!res.ok) throw new Error(`API ${res.status}`);
       setResult((await res.json()) as ScheduleResult);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load schedule");
+      setError(err instanceof Error ? err.message : t("error.network"));
     } finally {
       setFetching(false);
     }
-  }, []);
+  }, [router, t]);
 
-  // Load when channels change; auto-refresh every 60s.
+  // Auto-refresh every 60s once channels are loaded.
   useEffect(() => {
     if (!loaded) return;
-    // Kick off via microtask: setState must not run synchronously in an
-    // effect body (react-hooks/set-state-in-effect); the interval callback
-    // below is already fine because it's an async callback.
     let cancelled = false;
     queueMicrotask(() => {
       if (!cancelled) void fetchSchedule(channels);
@@ -82,21 +122,19 @@ export default function SchedulePage() {
     };
   }, [loaded, channels, fetchSchedule]);
 
-  if (!loaded) return <p className="mt-16 text-center text-stone-500">Loading…</p>;
+  if (!loaded) return <p className="mt-16 text-center text-stone-500">{t("common.loading")}</p>;
 
-  if (channels.length === 0) {
+  if (channels.length === 0 && loaded) {
     return (
       <div className="mt-16 text-center">
         <p className="text-6xl">📺</p>
-        <h1 className="mt-4 text-xl font-semibold">No channels yet</h1>
-        <p className="mt-2 text-sm text-stone-400">
-          Follow your oshi to see live &amp; upcoming streams in one place.
-        </p>
+        <h1 className="mt-4 text-xl font-semibold">{t("home.empty.title")}</h1>
+        <p className="mt-2 text-sm text-stone-400">{t("home.empty.desc")}</p>
         <Link
           href="/channels"
           className="mt-6 inline-block rounded-xl bg-fuchsia-500 px-6 py-3 font-semibold text-white"
         >
-          + Add channels
+          {t("home.empty.cta")}
         </Link>
       </div>
     );
@@ -107,10 +145,9 @@ export default function SchedulePage() {
   const upcoming = items.filter((i) => i.status === "upcoming");
   const byChannel = new Map(channels.map((c) => [c.id, c]));
 
-  // Group upcoming by day.
   const groups: { day: string; items: ScheduleItem[] }[] = [];
   for (const item of upcoming) {
-    const day = fmtDay(item.start);
+    const day = dayLabel(item.start, t);
     const g = groups.find((x) => x.day === day);
     if (g) g.items.push(item);
     else groups.push({ day, items: [item] });
@@ -119,21 +156,19 @@ export default function SchedulePage() {
   return (
     <div className="space-y-5">
       <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Schedule</h1>
+        <h1 className="text-xl font-semibold">{t("nav.schedule")}</h1>
         <button
-          onClick={() => fetchSchedule(channels)}
+          onClick={() => void fetchSchedule(channels)}
           disabled={fetching}
           className="text-sm text-fuchsia-400 hover:text-fuchsia-300 disabled:opacity-50"
         >
-          {fetching ? "Refreshing…" : "↻ Refresh"}
+          {fetching ? t("home.refreshing") : t("home.refresh")}
         </button>
       </header>
 
       {result?.meta.mode === "demo" && (
         <div className="rounded-xl border border-amber-800/50 bg-amber-950/40 p-3 text-xs text-amber-200">
-          <strong>Demo mode</strong> — no API keys configured, showing sample data. Add keys in{" "}
-          <code className="rounded bg-stone-900 px-1">.env.local</code> (see{" "}
-          <code className="rounded bg-stone-900 px-1">.env.example</code>) and restart.
+          <strong>{t("home.demo")}</strong> — {t("home.demoBody")}
         </div>
       )}
 
@@ -146,18 +181,20 @@ export default function SchedulePage() {
       {result?.errors.map((e) => {
         const ch = byChannel.get(e.channelId);
         return (
-          <div key={e.channelId} className="rounded-xl border border-stone-700 bg-stone-900 p-3 text-xs text-stone-400">
-            ⚠️ {ch?.name ?? e.channelId}: {e.message}
+          <div
+            key={e.channelId}
+            className="rounded-xl border border-stone-700 bg-stone-900 p-3 text-xs text-stone-400"
+          >
+            ⚠️ {ch?.name ?? t("home.unknown")}: {e.message}
           </div>
         );
       })}
 
-      {/* LIVE NOW */}
       {live.length > 0 && (
         <section>
           <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-red-400">
             <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-red-500" />
-            Live now
+            {t("home.liveNow")}
           </h2>
           <ul className="space-y-3">
             {live.map((item) => (
@@ -167,11 +204,10 @@ export default function SchedulePage() {
         </section>
       )}
 
-      {/* UPCOMING */}
       {groups.length > 0 && (
         <section className="space-y-4">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-            Upcoming
+            {t("home.upcoming")}
           </h2>
           {groups.map((g) => (
             <div key={g.day}>
@@ -187,15 +223,13 @@ export default function SchedulePage() {
       )}
 
       {items.length === 0 && !fetching && !error && (
-        <p className="mt-12 text-center text-sm text-stone-400">
-          Nothing live or scheduled — your oshi might be touching grass 🌿
-        </p>
+        <p className="mt-12 text-center text-sm text-stone-400">{t("home.nothing")}</p>
       )}
 
       <p className="pt-2 text-center text-[10px] text-stone-600">
         {result?.meta.mode === "live-api"
-          ? `Live API · ${result.meta.quotaCost} YouTube quota units this refresh · auto every 60s`
-          : "Auto-refreshes every 60s"}
+          ? t("home.liveNote", { units: result.meta.quotaCost })
+          : t("home.autoNote")}
       </p>
     </div>
   );
@@ -210,6 +244,15 @@ function StreamCard({
   channel?: Channel;
   live?: boolean;
 }) {
+  const { t } = useI18n();
+
+  const viewersText = (): string => {
+    if (item.viewers === undefined) return "";
+    return item.viewers >= 1000
+      ? t("home.watchingK", { n: (item.viewers / 1000).toFixed(1) })
+      : t("home.watching", { n: item.viewers });
+  };
+
   return (
     <li>
       <a
@@ -221,7 +264,6 @@ function StreamCard({
         }`}
       >
         <div className="flex gap-3 p-3">
-          {/* Avatar / thumbnail */}
           <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-stone-800">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -234,32 +276,26 @@ function StreamCard({
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold leading-tight">{item.title}</p>
             <p className="mt-1 truncate text-xs text-stone-400">
-              {channel?.name ?? "Unknown channel"} · {item.platform === "youtube" ? "YouTube" : "Twitch"}
+              {channel?.name ?? t("home.unknown")} ·{" "}
+              {item.platform === "youtube" ? t("channels.platformYouTube") : t("channels.platformTwitch")}
             </p>
             <p className={`mt-1 text-xs ${isLive ? "font-medium text-red-400" : "text-fuchsia-300"}`}>
               {isLive ? (
                 <>
-                  🔴 LIVE
-                  {item.viewers !== undefined ? ` · ${viewersText(item.viewers)}` : ""}
+                  🔴 {t("home.liveNow")}
+                  {item.viewers !== undefined ? ` · ${viewersText()}` : ""}
                 </>
               ) : (
                 <>
-                  {fmtTime(item.start)} · {untilText(item.start)}
+                  {fmtTime(item.start)} · {untilKey(item.start, t)}
                 </>
               )}
             </p>
           </div>
 
-          {item.platform === "youtube" && (
-            <span className="shrink-0 self-start rounded-md bg-stone-800 px-1.5 py-0.5 text-[10px] text-stone-400">
-              YT
-            </span>
-          )}
-          {item.platform === "twitch" && (
-            <span className="shrink-0 self-start rounded-md bg-stone-800 px-1.5 py-0.5 text-[10px] text-stone-400">
-              TW
-            </span>
-          )}
+          <span className="shrink-0 self-start rounded-md bg-stone-800 px-1.5 py-0.5 text-[10px] text-stone-400">
+            {item.platform === "youtube" ? "YT" : "TW"}
+          </span>
         </div>
       </a>
     </li>
